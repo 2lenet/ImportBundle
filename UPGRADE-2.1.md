@@ -227,4 +227,4 @@ grep -rn "mappings" -A6 config/packages/lle_import.yaml
 import, and those your helper keeps. Use it for an import run alone (a command), not in a web request which goes on
 using its entities afterwards.
 
-See the [README](README.md#security).
+See the [Security](docs/security.md) page.
