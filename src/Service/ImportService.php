@@ -351,12 +351,14 @@ class ImportService
     {
         try {
             $this->em->rollback();
-        } catch (\Throwable) {
+        } catch (\Throwable $exception) {
+            $this->logger?->warning('Import: the rollback failed: ' . $exception->getMessage(), ['exception' => $exception]);
         }
 
         try {
             $this->em->clear();
-        } catch (\Throwable) {
+        } catch (\Throwable $exception) {
+            $this->logger?->warning('Import: clear() failed: ' . $exception->getMessage(), ['exception' => $exception]);
         }
 
         $this->pendingEntities = [];

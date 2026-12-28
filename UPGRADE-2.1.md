@@ -193,7 +193,9 @@ grep -rn "mappings" -A6 config/packages/lle_import.yaml
 - **Unique keys are shared by entity.** Two configs which write the same entity class (buyer and seller, both people)
   share the entities of the batch: the same key is one record.
 - **Csv files reported as `text/plain`** (most of the files with `;` as separator) are read by `CsvReader`: no need to
-  set `reader: text/csv` any more.
+  set `reader: text/csv` any more. If your project has its own reader for `text/plain`, it now competes with
+  `CsvReader` and the first one registered wins: give your reader's `import.reader` tag a `priority` (the readers
+  are tried by decreasing priority; the `reader` option only names a mime type, it does not choose between two readers).
 - **"0" is a value.** A cell containing `0` is now written to the property (before, it was ignored as if it were empty,
   as PHP considers `"0"` false): a quantity of 0 no longer keeps the old value of an existing record. An empty cell still
   leaves the property as it is.

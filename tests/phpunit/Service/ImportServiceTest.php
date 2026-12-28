@@ -619,6 +619,7 @@ class ImportServiceTest extends TestCase
 
         $logger = $this->createMock(LoggerInterface::class);
         $logger->expects($this->once())->method('error');
+        $logger->expects($this->once())->method('warning')->with($this->stringContains('rollback failed'));
         $service = $this->buildService(logger: $logger);
 
         $this->expectException(\RuntimeException::class);
