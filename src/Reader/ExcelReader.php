@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Lle\ImportBundle\Reader;
 
 use Lle\ImportBundle\Exception\ReaderException;
+use PhpOffice\PhpSpreadsheet\Cell\Cell;
+use PhpOffice\PhpSpreadsheet\Cell\DataType;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use PhpOffice\PhpSpreadsheet\Reader\Exception as SpreadsheetReaderException;
 use PhpOffice\PhpSpreadsheet\Reader\IReadFilter;
@@ -54,7 +56,7 @@ class ExcelReader extends AbstractReader
             $header = [];
             foreach ($sheet->getRowIterator() as $row) {
                 foreach ($row->getCellIterator() as $cell) {
-                    $header[] = $cell->getValue();
+                    $header[] = $this->getCellValue($cell);
                 }
 
                 break;
@@ -72,7 +74,7 @@ class ExcelReader extends AbstractReader
 
                 $cells = [];
                 foreach ($row->getCellIterator() as $cell) {
-                    $cells[] = $cell->getValue();
+                    $cells[] = $this->getCellValue($cell);
 
                     if (count($cells) === $nbHeaders) {
                         break;
@@ -90,6 +92,19 @@ class ExcelReader extends AbstractReader
             // The worksheets and their cells reference each other: without this, the memory is not freed.
             $spreadsheet->disconnectWorksheets();
         }
+    }
+
+    /**
+     * The value of a formula cell is the result that the file stores, never the formula: getValue() would give
+     * "=1+1", and getCalculatedValue() would run the formulas of the file. A file without stored result gives null.
+     */
+    private function getCellValue(Cell $cell): mixed
+    {
+        if ($cell->getDataType() === DataType::TYPE_FORMULA) {
+            return $cell->getOldCalculatedValue();
+        }
+
+        return $cell->getValue();
     }
 
     /**
