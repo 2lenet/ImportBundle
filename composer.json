@@ -39,6 +39,11 @@
             "Lle\\ImportBundle\\": "src/"
         }
     },
+    "autoload-dev": {
+        "psr-4": {
+            "Lle\\ImportBundle\\Tests\\": "tests/phpunit/"
+        }
+    },
     "config": {
         "allow-plugins": {
             "dealerdirect/phpcodesniffer-composer-installer": true
