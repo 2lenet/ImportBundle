@@ -25,5 +25,7 @@ class LleImportExtension extends Extension implements ExtensionInterface
 
         $container->setParameter('lle_import.configs', $processedConfig['configs']);
         $container->setParameter('lle_import.allowed_dir', $processedConfig['allowed_dir']);
+        $container->setParameter('lle_import.max_file_size', $processedConfig['max_file_size']);
+        $container->setParameter('lle_import.max_rows', $processedConfig['max_rows']);
     }
 }

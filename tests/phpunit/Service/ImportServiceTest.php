@@ -268,6 +268,76 @@ class ImportServiceTest extends TestCase
     }
 
     /**
+     * Audit S4: a file which is too big is refused before anything is read.
+     */
+    public function testFileBiggerThanMaxFileSizeIsRefused(): void
+    {
+        $this->em->expects($this->never())->method('beginTransaction');
+
+        $service = $this->buildService(['max_file_size' => 10]);
+
+        $this->expectException(ImportException::class);
+        $this->expectExceptionMessage('bigger than the allowed');
+
+        $service->import($this->csv("code,name,quantity\nA,Alpha,1\n"), self::CONFIG);
+    }
+
+    /**
+     * Audit S4: a file which has too many rows is refused, and the import is rolled back.
+     */
+    public function testFileWithMoreRowsThanMaxRowsIsRefusedAndRolledBack(): void
+    {
+        $this->em->expects($this->never())->method('commit');
+        $this->em->expects($this->once())->method('rollback');
+
+        $service = $this->buildService(['max_rows' => 2]);
+
+        $this->expectException(ImportException::class);
+        $this->expectExceptionMessage('more than the allowed 2 rows');
+
+        $service->import($this->csv("code,name,quantity\nA,a,1\nB,b,2\nC,c,3\n"), self::CONFIG);
+    }
+
+    public function testFileWithExactlyMaxRowsIsImported(): void
+    {
+        $service = $this->buildService(['max_rows' => 2]);
+
+        $this->assertSame(2, $service->import($this->csv("code,name,quantity\nA,a,1\nB,b,2\n"), self::CONFIG));
+    }
+
+    public function testMaxRowsOfTheConfigOverridesTheGlobalOne(): void
+    {
+        $content = "code,name,quantity\nA,a,1\nB,b,2\nC,c,3\n";
+
+        $this->assertSame(
+            3,
+            $this->buildService(['max_rows' => 0], parameters: ['lle_import.max_rows' => 1])
+                ->import($this->csv($content), self::CONFIG)
+        );
+
+        $this->expectException(ImportException::class);
+
+        $this->buildService(parameters: ['lle_import.max_rows' => 1])->import($this->csv($content), self::CONFIG);
+    }
+
+    /**
+     * Audit S4: with clear_after_flush, the entity manager is emptied after each batch of 1000.
+     */
+    public function testEntityManagerIsClearedAfterEachBatchWhenAsked(): void
+    {
+        $this->em->expects($this->exactly(2))->method('clear');
+
+        $this->buildService(['clear_after_flush' => true])->import($this->csv($this->rows(2500)), self::CONFIG);
+    }
+
+    public function testEntityManagerIsNotClearedByDefault(): void
+    {
+        $this->em->expects($this->never())->method('clear');
+
+        $this->buildService()->import($this->csv($this->rows(2500)), self::CONFIG);
+    }
+
+    /**
      * Audit Q3: "0" is falsy, so it was never written.
      */
     public function testZeroIsImported(): void
@@ -375,12 +445,14 @@ class ImportServiceTest extends TestCase
     /**
      * @param array<string, mixed> $configOverrides
      * @param array<string, array<string, mixed>> $extraConfigs
+     * @param array<string, mixed> $parameters
      */
     private function buildService(
         array $configOverrides = [],
         ?ImportHelperInterface $helper = null,
         array $extraConfigs = [],
         ?string $allowedDir = null,
+        array $parameters = [],
     ): ImportService {
         $config = array_merge([
             'entity' => Item::class,
@@ -392,7 +464,8 @@ class ImportServiceTest extends TestCase
         return new ImportService(
             new ParameterBag(
                 ['lle_import.configs' => [self::CONFIG => $config] + $extraConfigs]
-                + ($allowedDir !== null ? ['lle_import.allowed_dir' => $allowedDir] : []),
+                + ($allowedDir !== null ? ['lle_import.allowed_dir' => $allowedDir] : [])
+                + $parameters,
             ),
             new Container(),
             $this->em,
@@ -419,6 +492,16 @@ class ImportServiceTest extends TestCase
         }
 
         return $helper;
+    }
+
+    private function rows(int $count): string
+    {
+        $lines = ['code,name,quantity'];
+        for ($i = 1; $i <= $count; $i++) {
+            $lines[] = "C$i,Name $i,1";
+        }
+
+        return implode("\n", $lines) . "\n";
     }
 
     private function tempDir(): string

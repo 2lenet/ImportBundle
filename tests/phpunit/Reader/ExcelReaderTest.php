@@ -37,6 +37,22 @@ class ExcelReaderTest extends TestCase
     }
 
     /**
+     * Audit S4: with max_rows, only one row more than that is loaded, whatever the size of the sheet.
+     */
+    public function testRowsBeyondMaxRowsPlusOneAreNotLoaded(): void
+    {
+        $rows = [['code']];
+        for ($i = 1; $i <= 50; $i++) {
+            $rows[] = ["C$i"];
+        }
+        $path = $this->xlsx($rows);
+
+        $read = iterator_to_array((new ExcelReader())->read($path, ['max_rows' => 3]), false);
+
+        $this->assertSame([['code' => 'C1'], ['code' => 'C2'], ['code' => 'C3'], ['code' => 'C4']], $read);
+    }
+
+    /**
      * Audit S2/L1: a formula cell gives its result, never the formula text.
      */
     public function testFormulaCellGivesItsResultAndNotTheFormula(): void

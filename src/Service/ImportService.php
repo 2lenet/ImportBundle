@@ -21,6 +21,10 @@ class ImportService
 
     protected ?string $allowedDir = null;
 
+    protected int $maxFileSize = 52428800;
+
+    protected int $maxRows = 100000;
+
     public function __construct(
         protected ParameterBagInterface $parameterBag,
         protected ContainerInterface $container,
@@ -36,6 +40,12 @@ class ImportService
         if ($this->parameterBag->has('lle_import.allowed_dir')) {
             $allowedDir = $this->parameterBag->get('lle_import.allowed_dir');
             $this->allowedDir = is_string($allowedDir) && $allowedDir !== '' ? $allowedDir : null;
+        }
+
+        foreach (['maxFileSize' => 'max_file_size', 'maxRows' => 'max_rows'] as $property => $parameter) {
+            if ($this->parameterBag->has('lle_import.' . $parameter)) {
+                $this->$property = (int)$this->parameterBag->get('lle_import.' . $parameter);
+            }
         }
     }
 
@@ -56,9 +66,18 @@ class ImportService
         $config = $this->configurations[$configName];
         $importHelper = $this->getImportHelperService($config);
 
+        $maxFileSize = (int)($config['max_file_size'] ?? $this->maxFileSize);
+        $maxRows = (int)($config['max_rows'] ?? $this->maxRows);
+        if ($maxFileSize > 0 && filesize($path) > $maxFileSize) {
+            throw new ImportException('The file is bigger than the allowed ' . $maxFileSize . ' bytes.');
+        }
+
         $options = [];
         if (array_key_exists('options', $config) && $config['options']) {
             $options = $config['options'];
+        }
+        if ($maxRows > 0) {
+            $options['max_rows'] = $maxRows;
         }
 
         // Everything that can be refused is resolved before the helper is told that an import starts.
@@ -76,11 +95,27 @@ class ImportService
             try {
                 $this->clearEntities($config);
 
+                $nbRowsRead = 0;
+                $lastFlushAt = 0;
                 foreach ($rows as $row) {
+                    if ($maxRows > 0 && ++$nbRowsRead > $maxRows) {
+                        throw new ImportException('The file has more than the allowed ' . $maxRows . ' rows.');
+                    }
+
                     $this->create($row, $configName, additionnalData: $additionnalData);
 
-                    if ($this->nbLinesImported % 1000 === 0) {
+                    if (
+                        $this->nbLinesImported > 0
+                        && $this->nbLinesImported % 1000 === 0
+                        && $this->nbLinesImported !== $lastFlushAt
+                    ) {
+                        $lastFlushAt = $this->nbLinesImported;
                         $this->em->flush();
+
+                        if (!empty($config['clear_after_flush'])) {
+                            // The imported entities are not needed any more: without this, they all stay in memory.
+                            $this->em->clear();
+                        }
                     }
                 }
 
