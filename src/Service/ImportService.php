@@ -9,9 +9,11 @@ use Lle\ImportBundle\Exception\ImportException;
 use Lle\ImportBundle\Exception\ReaderException;
 use Lle\ImportBundle\Helper\Helper;
 use Lle\ImportBundle\Reader\Reader;
+use Psr\Log\LoggerInterface;
 use Symfony\Component\DependencyInjection\ContainerInterface;
 use Symfony\Component\DependencyInjection\ParameterBag\ParameterBagInterface;
 use Symfony\Component\PropertyAccess\PropertyAccessorInterface;
+use Symfony\Component\Validator\Validator\ValidatorInterface;
 
 class ImportService
 {
@@ -33,6 +35,16 @@ class ImportService
 
     protected int $maxRows = 100000;
 
+    /** Number of the data row being read (the first row after the header is 1). */
+    protected int $currentRow = 0;
+
+    /**
+     * Rows which were read but not imported, with the reason.
+     *
+     * @var list<array{row: int, config: string, reason: string}>
+     */
+    protected array $skippedRows = [];
+
     public function __construct(
         protected ParameterBagInterface $parameterBag,
         protected ContainerInterface $container,
@@ -40,6 +52,8 @@ class ImportService
         protected Reader $reader,
         protected Helper $helper,
         protected PropertyAccessorInterface $propertyAccessor,
+        protected ?ValidatorInterface $validator = null,
+        protected ?LoggerInterface $logger = null,
     ) {
         /** @var array $config */
         $config = $this->parameterBag->get('lle_import.configs');
@@ -94,7 +108,16 @@ class ImportService
         $rows = $reader ? $reader->read($path, $options) : $this->reader->read($path, $options);
 
         $this->nbLinesImported = 0;
+        $this->currentRow = 0;
+        $this->skippedRows = [];
         $this->pendingEntities = [];
+
+        $logContext = ['config' => $configName, 'file' => basename($path)];
+        $startedAt = microtime(true);
+        $this->logger?->info('Import started.', $logContext);
+        if (!$this->validator && ($config['validate'] ?? true)) {
+            $this->logger?->notice('Import: symfony/validator is not available, the entities are not validated.');
+        }
 
         $importHelper?->beforeImport($additionnalData);
 
@@ -104,10 +127,10 @@ class ImportService
             try {
                 $this->clearEntities($config);
 
-                $nbRowsRead = 0;
                 $lastFlushAt = 0;
                 foreach ($rows as $row) {
-                    if ($maxRows > 0 && ++$nbRowsRead > $maxRows) {
+                    ++$this->currentRow;
+                    if ($maxRows > 0 && $this->currentRow > $maxRows) {
                         throw new ImportException('The file has more than the allowed ' . $maxRows . ' rows.');
                     }
 
@@ -133,11 +156,24 @@ class ImportService
                 $this->em->commit();
             } catch (\Throwable $exception) {
                 $this->em->rollback();
+                $this->logger?->error(
+                    'Import failed and was rolled back: ' . $exception->getMessage(),
+                    $logContext + ['row' => $this->currentRow, 'exception' => $exception]
+                );
 
                 throw $exception;
             }
         } finally {
             $importHelper?->afterImport($additionnalData);
+        }
+
+        $this->logger?->info('Import finished.', $logContext + [
+            'imported' => $this->nbLinesImported,
+            'skipped' => count($this->skippedRows),
+            'duration_ms' => (int)((microtime(true) - $startedAt) * 1000),
+        ]);
+        foreach ($this->skippedRows as $skipped) {
+            $this->logger?->warning('Import: row ' . $skipped['row'] . ' skipped: ' . $skipped['reason'], $logContext);
         }
 
         if ($deleteAfterImport && (!is_writable(dirname($path)) || !unlink($path))) {
@@ -205,6 +241,8 @@ class ImportService
             // which has an empty key, and all the rows without key would end up on that same record.
             $uniqueKeyValue = $this->getValue($mappings[$uniqueKey], $row);
             if ($uniqueKeyValue === '') {
+                $this->skipRow($configName, 'the unique key "' . $uniqueKey . '" is empty');
+
                 return;
             }
         }
@@ -218,6 +256,10 @@ class ImportService
 
         if (!$entity && (!array_key_exists('only_update', $config) || !$config['only_update'])) {
             $entity = new $entityClassName();
+        }
+
+        if (!$entity) {
+            $this->skipRow($configName, 'no existing record to update (only_update)');
         }
 
         if ($entity) {
@@ -246,7 +288,57 @@ class ImportService
             foreach ($subMappings as $subPropertyKey => $subConfigName) {
                 $this->create($row, $subConfigName, $subPropertyKey, $entity, $additionnalData);
             }
+
+            $this->validateEntity($entity, $configName, $config);
         }
+    }
+
+    /**
+     * Rows of the last import which were read but not imported, with the reason.
+     *
+     * @return list<array{row: int, config: string, reason: string}>
+     */
+    public function getSkippedRows(): array
+    {
+        return $this->skippedRows;
+    }
+
+    protected function skipRow(string $configName, string $reason): void
+    {
+        $this->skippedRows[] = ['row' => $this->currentRow, 'config' => $configName, 'reason' => $reason];
+    }
+
+    /**
+     * An import writes the entities without going through a form: the constraints of the entity are checked here,
+     * after the helper and the sub mappings have completed it. A violation stops the import, which is rolled back.
+     *
+     * @throws ImportException
+     */
+    protected function validateEntity(object $entity, string $configName, array $config): void
+    {
+        if (!$this->validator || ($config['validate'] ?? true) === false) {
+            return;
+        }
+
+        $violations = $this->validator->validate($entity);
+        if (count($violations) === 0) {
+            return;
+        }
+
+        $messages = [];
+        foreach ($violations as $violation) {
+            if (count($messages) === 5) {
+                $messages[] = '...';
+
+                break;
+            }
+
+            $messages[] = $violation->getPropertyPath() . ': ' . $violation->getMessage();
+        }
+
+        throw new ImportException(
+            'Row ' . $this->currentRow . ', config "' . $configName . '": ' . implode('; ', $messages)
+        );
     }
 
     /**

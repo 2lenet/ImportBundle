@@ -19,11 +19,15 @@ use Lle\ImportBundle\Service\ImportService;
 use Lle\ImportBundle\Tests\Fixtures\Invoice;
 use Lle\ImportBundle\Tests\Fixtures\InvoiceLine;
 use Lle\ImportBundle\Tests\Fixtures\Item;
+use Psr\Log\LoggerInterface;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\DependencyInjection\Container;
 use Symfony\Component\DependencyInjection\ParameterBag\ParameterBag;
 use Symfony\Component\PropertyAccess\PropertyAccess;
+use Symfony\Component\Validator\ConstraintViolation;
+use Symfony\Component\Validator\ConstraintViolationList;
+use Symfony\Component\Validator\Validator\ValidatorInterface;
 
 class ImportServiceTest extends TestCase
 {
@@ -419,6 +423,105 @@ class ImportServiceTest extends TestCase
     }
 
     /**
+     * Audit S7: the constraints of the entity are checked, and a violation stops and rolls back the import.
+     */
+    public function testInvalidEntityStopsAndRollsBackTheImport(): void
+    {
+        $validator = $this->createMock(ValidatorInterface::class);
+        $validator->method('validate')->willReturn(new ConstraintViolationList([
+            new ConstraintViolation('This value is too long.', null, [], null, 'name', 'x'),
+        ]));
+
+        $this->em->expects($this->never())->method('commit');
+        $this->em->expects($this->once())->method('rollback');
+
+        $service = $this->buildService(validator: $validator);
+
+        $this->expectException(ImportException::class);
+        $this->expectExceptionMessage('Row 1, config "item": name: This value is too long.');
+
+        $service->import($this->csv("code,name,quantity\nA,a,1\nB,b,2\n"), self::CONFIG);
+    }
+
+    public function testValidationCanBeDisabledForAConfig(): void
+    {
+        $validator = $this->createMock(ValidatorInterface::class);
+        $validator->expects($this->never())->method('validate');
+
+        $service = $this->buildService(['validate' => false], validator: $validator);
+
+        $this->assertSame(1, $service->import($this->csv("code,name,quantity\nA,a,1\n"), self::CONFIG));
+    }
+
+    public function testValidEntitiesAreImported(): void
+    {
+        $validator = $this->createMock(ValidatorInterface::class);
+        $validator->expects($this->exactly(2))->method('validate')->willReturn(new ConstraintViolationList());
+
+        $service = $this->buildService(validator: $validator);
+
+        $this->assertSame(2, $service->import($this->csv("code,name,quantity\nA,a,1\nB,b,2\n"), self::CONFIG));
+    }
+
+    /**
+     * Audit S7: the rows which are read but not imported are reported, with their number and the reason.
+     */
+    public function testSkippedRowsAreReported(): void
+    {
+        $service = $this->buildService(['unique_key' => 'code']);
+        $service->import($this->csv("code,name,quantity\nA,a,1\n,b,2\nC,c,3\n,d,4\n"), self::CONFIG);
+
+        $this->assertSame([
+            ['row' => 2, 'config' => 'item', 'reason' => 'the unique key "code" is empty'],
+            ['row' => 4, 'config' => 'item', 'reason' => 'the unique key "code" is empty'],
+        ], $service->getSkippedRows());
+    }
+
+    public function testRowsWithoutRecordToUpdateAreReportedWithOnlyUpdate(): void
+    {
+        $service = $this->buildService(['unique_key' => 'code', 'only_update' => true]);
+        $service->import($this->csv("code,name,quantity\nA,a,1\n"), self::CONFIG);
+
+        $this->assertSame(
+            [['row' => 1, 'config' => 'item', 'reason' => 'no existing record to update (only_update)']],
+            $service->getSkippedRows()
+        );
+    }
+
+    /**
+     * Audit S7: an import leaves a trace, without the content of the file.
+     */
+    public function testImportIsLogged(): void
+    {
+        $messages = [];
+        $logger = $this->createMock(LoggerInterface::class);
+        $logger->method('info')->willReturnCallback(function (string $message, array $context) use (&$messages): void {
+            $messages[$message] = $context;
+        });
+
+        $this->buildService(logger: $logger)->import($this->csv("code,name,quantity\nA,secret,1\n"), self::CONFIG);
+
+        $this->assertArrayHasKey('Import started.', $messages);
+        $this->assertSame(1, $messages['Import finished.']['imported']);
+        $this->assertStringNotContainsString('secret', (string)json_encode($messages));
+    }
+
+    public function testFailedImportIsLoggedAsAnError(): void
+    {
+        $logger = $this->createMock(LoggerInterface::class);
+        $logger->expects($this->once())->method('error')->with(
+            $this->stringContains('Import failed and was rolled back'),
+            $this->callback(fn (array $context): bool => $context['config'] === self::CONFIG)
+        );
+
+        $service = $this->buildService(['max_rows' => 1], logger: $logger);
+
+        $this->expectException(ImportException::class);
+
+        $service->import($this->csv("code,name,quantity\nA,a,1\nB,b,2\n"), self::CONFIG);
+    }
+
+    /**
      * Audit S5: the counter belongs to one import, not to the service instance.
      */
     public function testReturnedCountIsNotCumulativeBetweenImports(): void
@@ -481,6 +584,8 @@ class ImportServiceTest extends TestCase
         array $extraConfigs = [],
         ?string $allowedDir = null,
         array $parameters = [],
+        ?ValidatorInterface $validator = null,
+        ?LoggerInterface $logger = null,
     ): ImportService {
         $config = array_merge([
             'entity' => Item::class,
@@ -500,6 +605,8 @@ class ImportServiceTest extends TestCase
             new Reader([new CsvReader(), new ExcelReader()]),
             new Helper($helper ? [$helper] : []),
             PropertyAccess::createPropertyAccessor(),
+            $validator,
+            $logger,
         );
     }
 

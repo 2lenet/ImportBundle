@@ -37,3 +37,5 @@ services:
             - '@Lle\ImportBundle\Reader\Reader'
             - '@Lle\ImportBundle\Helper\Helper'
             - '@property_accessor'
+            - '@?validator'
+            - '@?logger'

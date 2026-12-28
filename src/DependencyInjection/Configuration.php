@@ -53,6 +53,7 @@ class Configuration implements ConfigurationInterface
                             ->integerNode('max_file_size')->min(0)->end()
                             ->integerNode('max_rows')->min(0)->end()
                             ->booleanNode('clear_after_flush')->defaultFalse()->end()
+                            ->booleanNode('validate')->defaultTrue()->end()
                             ->scalarNode('import_helper_service')->end()
                             ->scalarNode('reader')->end()
                             ->arrayNode('mappings')
