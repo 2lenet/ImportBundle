@@ -1,0 +1,35 @@
+name: Audit
+
+on:
+    schedule:
+        -   cron: '17 6 * * 1'
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+jobs:
+    composer-audit:
+        name: "Composer audit"
+        runs-on: ubuntu-latest
+        timeout-minutes: 10
+
+        steps:
+            -   name: 'Checkout'
+                uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+                with:
+                    persist-credentials: false
+
+            -   name: 'Setup PHP'
+                uses: shivammathur/setup-php@b2f833f7d1c070621af195c088d275c4cd60ef8f # 2.9.0
+                with:
+                    php-version: '8.4'
+                    extensions: fileinfo, iconv, mbstring, zip, gd
+                    coverage: none
+                    tools: composer:v2
+
+            -   name: 'Install dependencies with Composer'
+                run: composer install --no-interaction --no-progress --prefer-dist
+
+            -   name: 'Audit dependencies'
+                run: composer audit

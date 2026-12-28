@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace Lle\ImportBundle\Contracts;
 
 interface ImportHelperInterface
