@@ -24,5 +24,6 @@ class LleImportExtension extends Extension implements ExtensionInterface
         $container->registerForAutoconfiguration(ImportHelperInterface::class)->addTag('import.helper');
 
         $container->setParameter('lle_import.configs', $processedConfig['configs']);
+        $container->setParameter('lle_import.allowed_dir', $processedConfig['allowed_dir']);
     }
 }

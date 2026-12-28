@@ -19,6 +19,8 @@ class ImportService
 
     protected int $nbLinesImported = 0;
 
+    protected ?string $allowedDir = null;
+
     public function __construct(
         protected ParameterBagInterface $parameterBag,
         protected ContainerInterface $container,
@@ -30,6 +32,11 @@ class ImportService
         /** @var array $config */
         $config = $this->parameterBag->get('lle_import.configs');
         $this->configurations = $config;
+
+        if ($this->parameterBag->has('lle_import.allowed_dir')) {
+            $allowedDir = $this->parameterBag->get('lle_import.allowed_dir');
+            $this->allowedDir = is_string($allowedDir) && $allowedDir !== '' ? $allowedDir : null;
+        }
     }
 
     /**
@@ -42,7 +49,7 @@ class ImportService
         bool $deleteAfterImport = false,
         array $additionnalData = []
     ): int {
-        $this->checkFileExists($path);
+        $path = $this->resolvePath($path);
         $this->checkFileIsReadable($path);
         $this->checkConfigExists($configName);
 
@@ -88,8 +95,10 @@ class ImportService
             $importHelper?->afterImport($additionnalData);
         }
 
-        if ($deleteAfterImport) {
-            unlink($path);
+        if ($deleteAfterImport && (!is_writable(dirname($path)) || !unlink($path))) {
+            throw new ImportException(
+                'The file was imported (' . $this->nbLinesImported . ' items) but could not be deleted.'
+            );
         }
 
         return $this->nbLinesImported;
@@ -209,9 +218,40 @@ class ImportService
      */
     public function checkFileExists(string $path): void
     {
-        if (!file_exists($path)) {
+        if (!is_file($path)) {
             throw new ImportException('File "' . $path . '" does not exist.');
         }
+    }
+
+    /**
+     * Returns the real path of a local regular file, which is the one used for the rest of the import
+     * (and deleted by --delete-after-import). Stream wrappers (phar://, file://, glob://...) and null bytes are
+     * refused, directories are not files, and with the "allowed_dir" option the real path (symbolic links
+     * resolved) must be inside that directory.
+     *
+     * @throws ImportException
+     */
+    public function resolvePath(string $path): string
+    {
+        if (str_contains($path, '://') || str_contains($path, "\0")) {
+            throw new ImportException('File "' . str_replace("\0", '', $path) . '" is not a local file.');
+        }
+
+        $this->checkFileExists($path);
+
+        $realPath = realpath($path);
+        if ($realPath === false) {
+            throw new ImportException('File "' . $path . '" does not exist.');
+        }
+
+        if ($this->allowedDir !== null) {
+            $allowedDir = realpath($this->allowedDir);
+            if ($allowedDir === false || !str_starts_with($realPath, rtrim($allowedDir, '/\\') . DIRECTORY_SEPARATOR)) {
+                throw new ImportException('File "' . $path . '" is outside of the allowed import directory.');
+            }
+        }
+
+        return $realPath;
     }
 
     /**

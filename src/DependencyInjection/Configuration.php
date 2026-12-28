@@ -14,6 +14,7 @@ class Configuration implements ConfigurationInterface
         /** @phpstan-ignore-next-line */
         $rootNode
             ->children()
+                ->scalarNode('allowed_dir')->defaultNull()->end()
                 ->arrayNode('configs')
                     ->useAttributeAsKey('name')
                     ->requiresAtLeastOneElement()

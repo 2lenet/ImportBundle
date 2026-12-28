@@ -32,6 +32,9 @@ class ImportServiceTest extends TestCase
     /** @var string[] */
     private array $files = [];
 
+    /** @var string[] */
+    private array $dirs = [];
+
     private EntityManagerInterface&MockObject $em;
 
     private EntityRepository&MockObject $repository;
@@ -54,9 +57,17 @@ class ImportServiceTest extends TestCase
     protected function tearDown(): void
     {
         foreach ($this->files as $file) {
-            if (file_exists($file)) {
+            if (file_exists($file) || is_link($file)) {
                 unlink($file);
             }
+        }
+
+        foreach ($this->dirs as $dir) {
+            chmod($dir, 0755);
+            foreach (glob($dir . '/*') ?: [] as $file) {
+                unlink($file);
+            }
+            rmdir($dir);
         }
     }
 
@@ -158,6 +169,102 @@ class ImportServiceTest extends TestCase
         $this->expectException(\RuntimeException::class);
 
         $service->import($this->csv("code,name,quantity\nA,Alpha,1\n"), self::CONFIG);
+    }
+
+    /**
+     * Audit S3: a directory is not a file.
+     */
+    public function testDirectoryIsRefused(): void
+    {
+        $service = $this->buildService();
+
+        $this->expectException(ImportException::class);
+
+        $service->import($this->tempDir(), self::CONFIG);
+    }
+
+    /**
+     * Audit S3: stream wrappers are refused, even those which answer to is_file() (file://, phar://...).
+     */
+    public function testStreamWrapperPathIsRefused(): void
+    {
+        $service = $this->buildService();
+        $path = 'file://' . $this->csv("code,name,quantity\nA,Alpha,1\n");
+
+        $this->expectException(ImportException::class);
+        $this->expectExceptionMessage('is not a local file');
+
+        $service->import($path, self::CONFIG);
+    }
+
+    public function testFileOutsideTheAllowedDirectoryIsRefused(): void
+    {
+        $service = $this->buildService(allowedDir: $this->tempDir());
+
+        $this->expectException(ImportException::class);
+        $this->expectExceptionMessage('outside of the allowed import directory');
+
+        $service->import($this->csv("code,name,quantity\nA,Alpha,1\n"), self::CONFIG);
+    }
+
+    public function testFileInsideTheAllowedDirectoryIsImported(): void
+    {
+        $dir = $this->tempDir();
+        $service = $this->buildService(allowedDir: $dir);
+
+        $this->assertSame(1, $service->import($this->csvIn($dir, "code,name,quantity\nA,Alpha,1\n"), self::CONFIG));
+    }
+
+    /**
+     * Audit S3: the check is made on the real path, a symbolic link cannot get out of the allowed directory.
+     */
+    public function testSymbolicLinkLeavingTheAllowedDirectoryIsRefused(): void
+    {
+        $dir = $this->tempDir();
+        $link = $dir . '/link.csv';
+        if (!symlink($this->csv("code,name,quantity\nA,Alpha,1\n"), $link)) {
+            $this->markTestSkipped('Symbolic links are not available.');
+        }
+        $this->files[] = $link;
+
+        $service = $this->buildService(allowedDir: $dir);
+
+        $this->expectException(ImportException::class);
+        $this->expectExceptionMessage('outside of the allowed import directory');
+
+        $service->import($link, self::CONFIG);
+    }
+
+    public function testFileIsDeletedAfterImport(): void
+    {
+        $path = $this->csv("code,name,quantity\nA,Alpha,1\n");
+
+        $this->buildService()->import($path, self::CONFIG, true);
+
+        $this->assertFileDoesNotExist($path);
+    }
+
+    /**
+     * Audit S3: a deletion which fails is reported, so that a file which is still there is not imported twice.
+     */
+    public function testFailedDeletionIsReported(): void
+    {
+        if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
+            $this->markTestSkipped('A read-only directory does not stop root.');
+        }
+
+        $dir = $this->tempDir();
+        $path = $this->csvIn($dir, "code,name,quantity\nA,Alpha,1\n");
+        chmod($dir, 0555);
+
+        try {
+            $this->buildService()->import($path, self::CONFIG, true);
+            $this->fail('An ImportException was expected.');
+        } catch (ImportException $exception) {
+            $this->assertStringContainsString('could not be deleted', $exception->getMessage());
+        }
+
+        $this->assertFileExists($path);
     }
 
     /**
@@ -273,6 +380,7 @@ class ImportServiceTest extends TestCase
         array $configOverrides = [],
         ?ImportHelperInterface $helper = null,
         array $extraConfigs = [],
+        ?string $allowedDir = null,
     ): ImportService {
         $config = array_merge([
             'entity' => Item::class,
@@ -282,7 +390,10 @@ class ImportServiceTest extends TestCase
         ], $configOverrides);
 
         return new ImportService(
-            new ParameterBag(['lle_import.configs' => [self::CONFIG => $config] + $extraConfigs]),
+            new ParameterBag(
+                ['lle_import.configs' => [self::CONFIG => $config] + $extraConfigs]
+                + ($allowedDir !== null ? ['lle_import.allowed_dir' => $allowedDir] : []),
+            ),
             new Container(),
             $this->em,
             new Reader([new CsvReader(), new ExcelReader()]),
@@ -308,6 +419,24 @@ class ImportServiceTest extends TestCase
         }
 
         return $helper;
+    }
+
+    private function tempDir(): string
+    {
+        $path = (string)tempnam(sys_get_temp_dir(), 'lle_import_dir_');
+        unlink($path);
+        mkdir($path);
+        $this->dirs[] = $path;
+
+        return realpath($path) ?: $path;
+    }
+
+    private function csvIn(string $dir, string $content): string
+    {
+        $path = $dir . '/import.csv';
+        file_put_contents($path, $content);
+
+        return $path;
     }
 
     private function csv(string $content): string
