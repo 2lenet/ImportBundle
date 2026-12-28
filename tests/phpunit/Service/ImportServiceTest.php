@@ -40,6 +40,7 @@ class ImportServiceTest extends TestCase
 
     private EntityManagerInterface&MockObject $em;
 
+    /** @var EntityRepository<object>&MockObject */
     private EntityRepository&MockObject $repository;
 
     /** @var object[] */
