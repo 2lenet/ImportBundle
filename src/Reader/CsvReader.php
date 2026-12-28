@@ -12,7 +12,8 @@ class CsvReader extends AbstractReader
 
     public function getSupportedMimeTypes(): array
     {
-        return [Reader::CSV];
+        // libmagic reports most csv files (with ";" or tab as separator for example) as text/plain.
+        return [Reader::CSV, 'text/plain'];
     }
 
     public function read(string $path, array $options = []): \Generator

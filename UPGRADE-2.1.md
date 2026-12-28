@@ -67,7 +67,8 @@ lle_import:
             max_rows: 0
 ```
 
-With `max_rows`, only the rows allowed (plus one, to tell that there are too many) are loaded from an Excel file.
+With `max_rows`, only the rows allowed (plus one, to tell that there are too many) are kept as cells from an Excel file.
+The sheet is still parsed whole: `max_file_size` is the size of the compressed xlsx, so it does not bound the memory.
 
 ### 5. Check what `clear_entity` does
 
@@ -185,6 +186,14 @@ grep -rn "mappings" -A6 config/packages/lle_import.yaml
   counted.
 - **Values of the file are never `null`:** a missing or empty cell gives an empty string, and the cells are converted to
   strings before they are trimmed (no more PHP 8.1 deprecation on `trim(null)`).
+- **A failed import detaches the entities.** After the rollback, `EntityManager::clear()` is called: the entities of
+  the failed batch cannot be written by a later `flush()` (for example in your `afterImport()`). The entities you loaded
+  yourself before calling `import()` are detached too. An error of `rollback()`, `clear()` or `afterImport()` never
+  replaces the error of the import.
+- **Unique keys are shared by entity.** Two configs which write the same entity class (buyer and seller, both people)
+  share the entities of the batch: the same key is one record.
+- **Csv files reported as `text/plain`** (most of the files with `;` as separator) are read by `CsvReader`: no need to
+  set `reader: text/csv` any more.
 - **"0" is a value.** A cell containing `0` is now written to the property (before, it was ignored as if it were empty,
   as PHP considers `"0"` false): a quantity of 0 no longer keeps the old value of an existing record. An empty cell still
   leaves the property as it is.

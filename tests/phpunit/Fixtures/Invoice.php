@@ -9,4 +9,6 @@ class Invoice
     public ?string $number = null;
 
     public ?InvoiceLine $line = null;
+
+    public ?InvoiceLine $secondLine = null;
 }

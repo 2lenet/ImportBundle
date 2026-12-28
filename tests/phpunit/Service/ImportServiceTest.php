@@ -594,6 +594,112 @@ class ImportServiceTest extends TestCase
     }
 
     /**
+     * The entities of the batch which failed must not be written by a later flush (a helper's afterImport(), or the
+     * code which called the import).
+     */
+    public function testEntitiesOfAFailedImportAreForgottenByTheEntityManager(): void
+    {
+        $this->em->expects($this->once())->method('rollback');
+        $this->em->expects($this->once())->method('clear');
+
+        $service = $this->buildService(['max_rows' => 1]);
+
+        $this->expectException(ImportException::class);
+
+        $service->import($this->csv("code,name,quantity\nA,a,1\nB,b,2\n"), self::CONFIG);
+    }
+
+    /**
+     * After a failed commit there is no transaction to roll back: that error must not replace the real one.
+     */
+    public function testFailedRollbackDoesNotHideTheErrorOfTheImport(): void
+    {
+        $this->em->method('commit')->willThrowException(new \RuntimeException('deferred constraint'));
+        $this->em->method('rollback')->willThrowException(new \LogicException('There is no active transaction.'));
+
+        $logger = $this->createMock(LoggerInterface::class);
+        $logger->expects($this->once())->method('error');
+        $service = $this->buildService(logger: $logger);
+
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('deferred constraint');
+
+        $service->import($this->csv("code,name,quantity\nA,a,1\n"), self::CONFIG);
+    }
+
+    public function testFailureOfAfterImportDoesNotHideTheErrorOfTheImport(): void
+    {
+        $helper = new class () implements ImportHelperInterface {
+            public function completeData(object &$entity, array $data, array $additionnalData = []): void
+            {
+            }
+
+            public function beforeImport(array $additionnalData = []): void
+            {
+            }
+
+            public function afterImport(array $additionnalData = []): void
+            {
+                throw new \LogicException('EntityManager is closed.');
+            }
+        };
+        $service = $this->buildService(['max_rows' => 1, 'import_helper_service' => $helper::class], $helper);
+
+        $this->expectException(ImportException::class);
+        $this->expectExceptionMessage('more than the allowed 1 rows');
+
+        $service->import($this->csv("code,name,quantity\nA,a,1\nB,b,2\n"), self::CONFIG);
+    }
+
+    public function testFailureOfAfterImportIsReportedWhenTheImportSucceeded(): void
+    {
+        $helper = new class () implements ImportHelperInterface {
+            public function completeData(object &$entity, array $data, array $additionnalData = []): void
+            {
+            }
+
+            public function beforeImport(array $additionnalData = []): void
+            {
+            }
+
+            public function afterImport(array $additionnalData = []): void
+            {
+                throw new \LogicException('after failed');
+            }
+        };
+        $service = $this->buildService(['import_helper_service' => $helper::class], $helper);
+
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('after failed');
+
+        $service->import($this->csv("code,name,quantity\nA,a,1\n"), self::CONFIG);
+    }
+
+    /**
+     * Audit S6: two configs which write the same entity share the entities of the batch (buyer and seller are both
+     * people): the same person twice in a row is one record.
+     */
+    public function testConfigsOfTheSameEntityShareTheirPendingEntities(): void
+    {
+        $service = $this->buildService(
+            [
+                'entity' => Invoice::class,
+                'mappings' => ['number' => 'number'],
+                'sub_mappings' => ['line' => 'buyer', 'secondLine' => 'seller'],
+            ],
+            extraConfigs: [
+                'buyer' => ['entity' => InvoiceLine::class, 'unique_key' => 'label', 'mappings' => ['label' => 'buyer']],
+                'seller' => ['entity' => InvoiceLine::class, 'unique_key' => 'label', 'mappings' => ['label' => 'seller']],
+            ],
+        );
+
+        $service->import($this->csv("number,buyer,seller\n1,Bob,Bob\n"), self::CONFIG);
+
+        $lines = array_filter($this->persisted, static fn (object $entity): bool => $entity instanceof InvoiceLine);
+        $this->assertCount(1, array_unique(array_map('spl_object_id', $lines)));
+    }
+
+    /**
      * Audit S5: afterImport() must run whenever beforeImport() ran, here when the import fails mid-way.
      */
     public function testAfterImportIsCalledWhenTheImportFails(): void

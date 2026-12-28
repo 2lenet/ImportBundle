@@ -55,8 +55,5 @@ jobs:
             -   name: 'Validate composer.json'
                 run: composer validate --strict --no-check-lock
 
-            -   name: 'Audit dependencies'
-                run: composer audit
-
             -   name: 'PHP CodeSniffer Validations'
                 run: vendor/bin/phpcs

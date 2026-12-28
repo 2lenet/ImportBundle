@@ -22,7 +22,8 @@ class ExcelReader extends AbstractReader
     public function read(string $path, array $options = []): \Generator
     {
         // With "max_rows", only the rows up to the header, the data rows and one more (so that the import can
-        // tell that the file is too long) are loaded: the memory used does not depend on the size of the sheet.
+        // tell that the file is too long) are kept as cells. The sheet is still parsed whole by PhpSpreadsheet: this
+        // bounds the cells in memory, not the memory used to read the file.
         $maxRows = isset($options['max_rows']) ? (int)$options['max_rows'] : 0;
 
         try {

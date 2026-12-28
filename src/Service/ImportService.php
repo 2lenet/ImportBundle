@@ -25,7 +25,8 @@ class ImportService
     protected ?string $allowedDir = null;
 
     /**
-     * Entities created or found by this import since the last flush, by config name and unique key value: the
+     * Entities created or found by this import since the last flush, by entity class + unique key and by its value (two
+     * configs of the same entity share them, as they share the table): the
      * repository cannot find the ones which are not flushed yet, so a key repeated in a batch would create twice.
      *
      * @var array<string, array<string, object>>
@@ -121,6 +122,7 @@ class ImportService
 
         $importHelper?->beforeImport($additionnalData);
 
+        $failure = null;
         try {
             $this->em->beginTransaction();
 
@@ -158,7 +160,7 @@ class ImportService
                 $this->em->flush();
                 $this->em->commit();
             } catch (\Throwable $exception) {
-                $this->em->rollback();
+                $this->rollback();
                 $this->logger?->error(
                     'Import failed and was rolled back: ' . $exception->getMessage(),
                     $logContext + ['row' => $this->currentRow, 'exception' => $exception]
@@ -166,8 +168,23 @@ class ImportService
 
                 throw $exception;
             }
-        } finally {
+        } catch (\Throwable $exception) {
+            $failure = $exception;
+        }
+
+        // The helper is always told that the import is over, but its own failure must not hide the one of the import.
+        try {
             $importHelper?->afterImport($additionnalData);
+        } catch (\Throwable $exception) {
+            if ($failure === null) {
+                throw $exception;
+            }
+
+            $this->logger?->error('Import: afterImport() failed: ' . $exception->getMessage(), $logContext);
+        }
+
+        if ($failure !== null) {
+            throw $failure;
         }
 
         $this->logger?->info('Import finished.', $logContext + [
@@ -228,7 +245,7 @@ class ImportService
         $this->em->persist($entity);
 
         if ($uniqueKey !== null) {
-            $this->pendingEntities[$configName][$uniqueKeyValue] = $entity;
+            $this->pendingEntities[$config['entity'] . '::' . $uniqueKey][$uniqueKeyValue] = $entity;
         }
 
         $this->getImportHelperService($config)?->completeData($entity, $row, $additionnalData);
@@ -292,7 +309,7 @@ class ImportService
 
         $entity = null;
         if ($uniqueKey !== null) {
-            $entity = $this->pendingEntities[$configName][$uniqueKeyValue]
+            $entity = $this->pendingEntities[$entityClassName . '::' . $uniqueKey][$uniqueKeyValue]
                 ?? $this->em->getRepository($entityClassName)->findOneBy([$uniqueKey => $uniqueKeyValue]);
         }
 
@@ -322,6 +339,27 @@ class ImportService
                 $this->propertyAccessor->setValue($entity, $property, $value);
             }
         }
+    }
+
+    /**
+     * Cancels the import. The entities of the batch which failed are still known to the entity manager: they are
+     * forgotten, else the next flush (a helper's afterImport(), or the code which called the import) would write them.
+     * Each step may fail (no transaction is active after a failed commit, the entity manager is closed after a failed
+     * flush): none of them may replace the error of the import.
+     */
+    protected function rollback(): void
+    {
+        try {
+            $this->em->rollback();
+        } catch (\Throwable) {
+        }
+
+        try {
+            $this->em->clear();
+        } catch (\Throwable) {
+        }
+
+        $this->pendingEntities = [];
     }
 
     /**
