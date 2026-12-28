@@ -4,6 +4,7 @@ namespace Lle\ImportBundle\DependencyInjection;
 
 use Symfony\Component\Config\Definition\Builder\TreeBuilder;
 use Symfony\Component\Config\Definition\ConfigurationInterface;
+use Symfony\Component\Config\Definition\Exception\InvalidConfigurationException;
 
 class Configuration implements ConfigurationInterface
 {
@@ -21,9 +22,31 @@ class Configuration implements ConfigurationInterface
                 ->arrayNode('configs')
                     ->useAttributeAsKey('name')
                     ->requiresAtLeastOneElement()
+                    ->validate()
+                        ->ifTrue(static fn (array $configs): bool => self::findUnknownSubConfig($configs) !== null)
+                        ->then(static function (array $configs): array {
+                            throw new InvalidConfigurationException(
+                                'Config "' . self::findUnknownSubConfig($configs) . '" in "sub_mappings" is not defined.'
+                            );
+                        })
+                    ->end()
                     ->arrayPrototype()
+                        ->validate()
+                            ->ifTrue(
+                                static fn (array $config): bool => isset($config['unique_key'])
+                                    && !array_key_exists($config['unique_key'], $config['mappings'])
+                            )
+                            ->thenInvalid('"unique_key" must be one of the "mappings".')
+                        ->end()
                         ->children()
-                            ->scalarNode('entity')->isRequired()->cannotBeEmpty()->end()
+                            ->scalarNode('entity')
+                                ->isRequired()
+                                ->cannotBeEmpty()
+                                ->validate()
+                                    ->ifTrue(static fn (mixed $class): bool => !is_string($class) || !class_exists($class))
+                                    ->thenInvalid('Entity class %s does not exist.')
+                                ->end()
+                            ->end()
                             ->scalarNode('unique_key')->end()
                             ->booleanNode('clear_entity')->defaultFalse()->end()
                             ->booleanNode('only_update')->defaultFalse()->end()
@@ -33,7 +56,12 @@ class Configuration implements ConfigurationInterface
                             ->scalarNode('import_helper_service')->end()
                             ->scalarNode('reader')->end()
                             ->arrayNode('mappings')
+                                ->isRequired()
                                 ->requiresAtLeastOneElement()
+                                ->validate()
+                                    ->ifTrue(static fn (array $mappings): bool => !self::areColumns($mappings))
+                                    ->thenInvalid('Each mapping must be a column name, or a list of column names.')
+                                ->end()
                                 ->variablePrototype()
                                 ->end()
                             ->end()
@@ -53,5 +81,39 @@ class Configuration implements ConfigurationInterface
             ->end();
 
         return $treeBuilder;
+    }
+
+    /**
+     * @param array<mixed> $mappings
+     */
+    private static function areColumns(array $mappings): bool
+    {
+        foreach ($mappings as $columns) {
+            if (is_array($columns)) {
+                if ($columns === [] || $columns !== array_filter($columns, 'is_string')) {
+                    return false;
+                }
+            } elseif (!is_string($columns)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * @param array<string, array<string, mixed>> $configs
+     */
+    private static function findUnknownSubConfig(array $configs): ?string
+    {
+        foreach ($configs as $config) {
+            foreach ((array)($config['sub_mappings'] ?? []) as $subConfigName) {
+                if (!is_string($subConfigName) || !array_key_exists($subConfigName, $configs)) {
+                    return (string)(is_scalar($subConfigName) ? $subConfigName : '?');
+                }
+            }
+        }
+
+        return null;
     }
 }

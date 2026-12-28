@@ -21,6 +21,14 @@ class ImportService
 
     protected ?string $allowedDir = null;
 
+    /**
+     * Entities created or found by this import since the last flush, by config name and unique key value: the
+     * repository cannot find the ones which are not flushed yet, so a key repeated in a batch would create twice.
+     *
+     * @var array<string, array<string, object>>
+     */
+    protected array $pendingEntities = [];
+
     protected int $maxFileSize = 52428800;
 
     protected int $maxRows = 100000;
@@ -86,6 +94,7 @@ class ImportService
         $rows = $reader ? $reader->read($path, $options) : $this->reader->read($path, $options);
 
         $this->nbLinesImported = 0;
+        $this->pendingEntities = [];
 
         $importHelper?->beforeImport($additionnalData);
 
@@ -111,6 +120,7 @@ class ImportService
                     ) {
                         $lastFlushAt = $this->nbLinesImported;
                         $this->em->flush();
+                        $this->pendingEntities = [];
 
                         if (!empty($config['clear_after_flush'])) {
                             // The imported entities are not needed any more: without this, they all stay in memory.
@@ -185,10 +195,25 @@ class ImportService
             return;
         }
 
+        $uniqueKeyValue = '';
+        if ($uniqueKey) {
+            if (!array_key_exists($uniqueKey, $mappings)) {
+                throw new ImportException('Config "' . $configName . '": "unique_key" must be one of the "mappings".');
+            }
+
+            // A row without a key cannot be told from another one: it would overwrite the first record
+            // which has an empty key, and all the rows without key would end up on that same record.
+            $uniqueKeyValue = $this->getValue($mappings[$uniqueKey], $row);
+            if ($uniqueKeyValue === '') {
+                return;
+            }
+        }
+
 
         $entity = null;
         if ($uniqueKey) {
-            $entity = $repository->findOneBy([$uniqueKey => $this->getValue($mappings[$uniqueKey], $row)]);
+            $entity = $this->pendingEntities[$configName][$uniqueKeyValue]
+                ?? $repository->findOneBy([$uniqueKey => $uniqueKeyValue]);
         }
 
         if (!$entity && (!array_key_exists('only_update', $config) || !$config['only_update'])) {
@@ -207,6 +232,10 @@ class ImportService
             }
 
             $this->em->persist($entity);
+
+            if ($uniqueKey) {
+                $this->pendingEntities[$configName][$uniqueKeyValue] = $entity;
+            }
 
             $importHelper?->completeData($entity, $row, $additionnalData);
 

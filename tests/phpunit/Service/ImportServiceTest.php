@@ -381,6 +381,9 @@ class ImportServiceTest extends TestCase
      */
     public function testSameUniqueKeyTwiceInOneFileCreatesOneEntity(): void
     {
+        // The second row finds the entity of the first one without asking the repository, which cannot see it yet.
+        $this->repository->expects($this->once())->method('findOneBy');
+
         $service = $this->buildService(['unique_key' => 'code']);
         $service->import($this->csv("code,name,quantity\nA,Alpha,1\nA,Alpha bis,2\n"), self::CONFIG);
 
@@ -388,6 +391,31 @@ class ImportServiceTest extends TestCase
         $item = $this->persisted[0];
         $this->assertInstanceOf(Item::class, $item);
         $this->assertSame('Alpha bis', $item->name);
+    }
+
+    /**
+     * Audit S6: once flushed, the entities are found in the repository, not kept in memory.
+     */
+    public function testUniqueKeyOfAnAlreadyFlushedBatchIsLookedUpInTheRepository(): void
+    {
+        $this->repository->expects($this->exactly(1001))->method('findOneBy');
+
+        $service = $this->buildService(['unique_key' => 'code']);
+
+        $this->assertSame(
+            1001,
+            $service->import($this->csv($this->rows(1000) . "C1,Again,9\n"), self::CONFIG)
+        );
+    }
+
+    public function testUniqueKeyWhichIsNotAMappingIsRefused(): void
+    {
+        $service = $this->buildService(['unique_key' => 'reference']);
+
+        $this->expectException(ImportException::class);
+        $this->expectExceptionMessage('"unique_key" must be one of the "mappings"');
+
+        $service->import($this->csv("code,name,quantity\nA,Alpha,1\n"), self::CONFIG);
     }
 
     /**
