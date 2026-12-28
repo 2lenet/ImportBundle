@@ -5,6 +5,8 @@ namespace Lle\ImportBundle\Reader;
 use Lle\ImportBundle\Contracts\ReaderInterface;
 use Lle\ImportBundle\Exception\ReaderException;
 use PhpOffice\PhpSpreadsheet\IOFactory;
+use PhpOffice\PhpSpreadsheet\Reader\Exception as SpreadsheetReaderException;
+use PhpOffice\PhpSpreadsheet\Reader\IReader;
 
 class ExcelReader implements ReaderInterface
 {
@@ -15,7 +17,18 @@ class ExcelReader implements ReaderInterface
 
     public function read(string $path, array $options = []): \Generator
     {
-        $spreadsheet = IOFactory::load($path);
+        try {
+            // Only the formats announced by getSupportedMimeTypes(): without this list, PhpSpreadsheet guesses
+            // the format from the content (html, xml, gnumeric, ods...), whatever the reader was chosen.
+            $spreadsheet = IOFactory::load(
+                $path,
+                IReader::READ_DATA_ONLY,
+                [IOFactory::READER_XLSX, IOFactory::READER_XLS],
+            );
+        } catch (SpreadsheetReaderException $exception) {
+            throw new ReaderException('Import action: the file is not a readable xls or xlsx file', 0, $exception);
+        }
+
         if (array_key_exists('excel_sheet_name', $options)) {
             $sheet = $spreadsheet->getSheetByName($options['excel_sheet_name']);
             if (!$sheet) {
