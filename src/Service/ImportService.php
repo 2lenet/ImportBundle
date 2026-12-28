@@ -49,36 +49,44 @@ class ImportService
         $config = $this->configurations[$configName];
         $importHelper = $this->getImportHelperService($config);
 
-        $importHelper?->beforeImport($additionnalData);
-
         $options = [];
         if (array_key_exists('options', $config) && $config['options']) {
             $options = $config['options'];
         }
 
+        // Everything that can be refused is resolved before the helper is told that an import starts.
+        // The rows are read lazily: nothing is read from the file before the loop below.
         $reader = $this->getReader($config);
+        $rows = $reader ? $reader->read($path, $options) : $this->reader->read($path, $options);
 
-        $this->em->beginTransaction();
+        $this->nbLinesImported = 0;
+
+        $importHelper?->beforeImport($additionnalData);
+
         try {
-            $this->clearEntities($config);
+            $this->em->beginTransaction();
 
-            foreach ($reader ? $reader->read($path, $options) : $this->reader->read($path, $options) as $row) {
-                $this->create($row, $configName, additionnalData: $additionnalData);
+            try {
+                $this->clearEntities($config);
 
-                if ($this->nbLinesImported % 1000 === 0) {
-                    $this->em->flush();
+                foreach ($rows as $row) {
+                    $this->create($row, $configName, additionnalData: $additionnalData);
+
+                    if ($this->nbLinesImported % 1000 === 0) {
+                        $this->em->flush();
+                    }
                 }
+
+                $this->em->flush();
+                $this->em->commit();
+            } catch (\Throwable $exception) {
+                $this->em->rollback();
+
+                throw $exception;
             }
-
-            $this->em->flush();
-            $this->em->commit();
-        } catch (\Throwable $exception) {
-            $this->em->rollback();
-
-            throw $exception;
+        } finally {
+            $importHelper?->afterImport($additionnalData);
         }
-
-        $importHelper?->afterImport($additionnalData);
 
         if ($deleteAfterImport) {
             unlink($path);

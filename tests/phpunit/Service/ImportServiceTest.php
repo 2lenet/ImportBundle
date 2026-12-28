@@ -226,9 +226,9 @@ class ImportServiceTest extends TestCase
     }
 
     /**
-     * Audit S5: afterImport() must run whenever beforeImport() ran, here when the reader cannot be resolved.
+     * Audit S5: a reader which cannot be resolved is refused before the helper is told that an import starts.
      */
-    public function testAfterImportIsCalledWhenTheReaderCannotBeResolved(): void
+    public function testHelperIsNotStartedWhenTheReaderCannotBeResolved(): void
     {
         $calls = ['before' => 0, 'after' => 0];
         $helper = $this->buildHelper($calls);
@@ -241,7 +241,8 @@ class ImportServiceTest extends TestCase
         } catch (ReaderException) {
         }
 
-        $this->assertSame($calls['before'], $calls['after']);
+        $this->assertSame(0, $calls['before']);
+        $this->assertSame(0, $calls['after']);
     }
 
     /**
