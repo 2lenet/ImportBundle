@@ -57,15 +57,26 @@ class ImportService
         }
 
         $reader = $this->getReader($config);
-        foreach ($reader ? $reader->read($path, $options) : $this->reader->read($path, $options) as $row) {
-            $this->create($row, $configName, additionnalData: $additionnalData);
 
-            if ($this->nbLinesImported % 1000 === 0) {
-                $this->em->flush();
+        $this->em->beginTransaction();
+        try {
+            $this->clearEntities($config);
+
+            foreach ($reader ? $reader->read($path, $options) : $this->reader->read($path, $options) as $row) {
+                $this->create($row, $configName, additionnalData: $additionnalData);
+
+                if ($this->nbLinesImported % 1000 === 0) {
+                    $this->em->flush();
+                }
             }
-        }
 
-        $this->em->flush();
+            $this->em->flush();
+            $this->em->commit();
+        } catch (\Throwable $exception) {
+            $this->em->rollback();
+
+            throw $exception;
+        }
 
         $importHelper?->afterImport($additionnalData);
 
@@ -99,10 +110,6 @@ class ImportService
         $mappings = $config['mappings'];
 
         $repository = $this->em->getRepository($entityClassName);
-
-        if (array_key_exists('clear_entity', $config) && $config['clear_entity']) {
-            $repository->createQueryBuilder('root')->delete()->getQuery()->execute();
-        }
 
         $encoding = null;
         if (array_key_exists('encoding', $config) && $config['encoding']) {
@@ -157,6 +164,34 @@ class ImportService
 
             foreach ($subMappings as $subPropertyKey => $subConfigName) {
                 $this->create($row, $subConfigName, $subPropertyKey, $entity, $additionnalData);
+            }
+        }
+    }
+
+    /**
+     * Empties the table of the config entity, then those of its sub mappings, once per import.
+     * The main entity goes first: it holds the foreign key to its sub entities.
+     *
+     * @param string[] $alreadyCleared
+     */
+    protected function clearEntities(array $config, array &$alreadyCleared = []): void
+    {
+        /** @var class-string $entityClassName */
+        $entityClassName = $config['entity'];
+
+        if (
+            array_key_exists('clear_entity', $config)
+            && $config['clear_entity']
+            && !in_array($entityClassName, $alreadyCleared, true)
+        ) {
+            $alreadyCleared[] = $entityClassName;
+            $this->em->getRepository($entityClassName)->createQueryBuilder('root')->delete()->getQuery()->execute();
+        }
+
+        if (array_key_exists('sub_mappings', $config) && $config['sub_mappings']) {
+            foreach ($config['sub_mappings'] as $subConfigName) {
+                $this->checkConfigExists($subConfigName);
+                $this->clearEntities($this->configurations[$subConfigName], $alreadyCleared);
             }
         }
     }

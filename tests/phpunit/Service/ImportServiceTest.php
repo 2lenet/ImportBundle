@@ -16,6 +16,8 @@ use Lle\ImportBundle\Reader\CsvReader;
 use Lle\ImportBundle\Reader\ExcelReader;
 use Lle\ImportBundle\Reader\Reader;
 use Lle\ImportBundle\Service\ImportService;
+use Lle\ImportBundle\Tests\Fixtures\Invoice;
+use Lle\ImportBundle\Tests\Fixtures\InvoiceLine;
 use Lle\ImportBundle\Tests\Fixtures\Item;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
@@ -80,6 +82,82 @@ class ImportServiceTest extends TestCase
         $service = $this->buildService(['clear_entity' => true]);
 
         $this->assertSame(1500, $service->import($this->csv(implode("\n", $lines) . "\n"), self::CONFIG));
+    }
+
+    /**
+     * Audit S1: the entities of the sub mappings are emptied too, once each, main entity first.
+     */
+    public function testClearEntityAlsoEmptiesSubMappingEntitiesOnce(): void
+    {
+        $query = $this->createMock(Query::class);
+        $query->expects($this->exactly(2))->method('execute');
+
+        $queryBuilder = $this->createMock(QueryBuilder::class);
+        $queryBuilder->method('delete')->willReturnSelf();
+        $queryBuilder->method('getQuery')->willReturn($query);
+
+        $this->repository->expects($this->exactly(2))->method('createQueryBuilder')->willReturn($queryBuilder);
+
+        $classes = [];
+        $this->em = $this->createMock(EntityManagerInterface::class);
+        $this->em->method('getRepository')->willReturnCallback(
+            function (string $class) use (&$classes): EntityRepository {
+                $classes[] = $class;
+
+                return $this->repository;
+            }
+        );
+
+        $service = $this->buildService(
+            [
+                'entity' => Invoice::class,
+                'clear_entity' => true,
+                'mappings' => ['number' => 'number'],
+                'sub_mappings' => ['line' => 'line'],
+            ],
+            extraConfigs: [
+                'line' => [
+                    'entity' => InvoiceLine::class,
+                    'clear_entity' => true,
+                    'mappings' => ['label' => 'label'],
+                ],
+            ],
+        );
+
+        $service->import($this->csv("number,label\nF1,L1\nF2,L2\nF3,L3\n"), self::CONFIG);
+
+        $deleted = array_values(array_filter(
+            array_unique($classes),
+            fn (string $class): bool => in_array($class, [Invoice::class, InvoiceLine::class], true),
+        ));
+        $this->assertSame([Invoice::class, InvoiceLine::class], $deleted);
+    }
+
+    public function testImportIsCommittedInOneTransaction(): void
+    {
+        $this->em->expects($this->once())->method('beginTransaction');
+        $this->em->expects($this->once())->method('commit');
+        $this->em->expects($this->never())->method('rollback');
+
+        $this->buildService()->import($this->csv("code,name,quantity\nA,Alpha,1\n"), self::CONFIG);
+    }
+
+    /**
+     * Audit S1/S5: a failing import must not leave an emptied table behind.
+     */
+    public function testImportIsRolledBackWhenItFails(): void
+    {
+        $this->em->expects($this->once())->method('beginTransaction');
+        $this->em->expects($this->never())->method('commit');
+        $this->em->expects($this->once())->method('rollback');
+
+        $calls = ['before' => 0, 'after' => 0];
+        $helper = $this->buildHelper($calls, new \RuntimeException('boom'));
+        $service = $this->buildService(['import_helper_service' => $helper::class], $helper);
+
+        $this->expectException(\RuntimeException::class);
+
+        $service->import($this->csv("code,name,quantity\nA,Alpha,1\n"), self::CONFIG);
     }
 
     /**
@@ -188,9 +266,13 @@ class ImportServiceTest extends TestCase
 
     /**
      * @param array<string, mixed> $configOverrides
+     * @param array<string, array<string, mixed>> $extraConfigs
      */
-    private function buildService(array $configOverrides = [], ?ImportHelperInterface $helper = null): ImportService
-    {
+    private function buildService(
+        array $configOverrides = [],
+        ?ImportHelperInterface $helper = null,
+        array $extraConfigs = [],
+    ): ImportService {
         $config = array_merge([
             'entity' => Item::class,
             // Forced so that the tests do not depend on what libmagic reports for a CSV file.
@@ -199,7 +281,7 @@ class ImportServiceTest extends TestCase
         ], $configOverrides);
 
         return new ImportService(
-            new ParameterBag(['lle_import.configs' => [self::CONFIG => $config]]),
+            new ParameterBag(['lle_import.configs' => [self::CONFIG => $config] + $extraConfigs]),
             new Container(),
             $this->em,
             new Reader([new CsvReader(), new ExcelReader()]),
