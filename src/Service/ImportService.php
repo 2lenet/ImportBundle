@@ -133,6 +133,9 @@ class ImportService
                     if ($maxRows > 0 && $this->currentRow > $maxRows) {
                         throw new ImportException('The file has more than the allowed ' . $maxRows . ' rows.');
                     }
+                    if ($this->currentRow === 1) {
+                        $this->checkColumns($row, $configName);
+                    }
 
                     $this->create($row, $configName, additionnalData: $additionnalData);
 
@@ -291,6 +294,49 @@ class ImportService
 
             $this->validateEntity($entity, $configName, $config);
         }
+    }
+
+    /**
+     * The keys of a row are the names of the columns of the header: a column which is mapped and is not in the file
+     * is refused at the first row, instead of leaving the property empty for all the rows.
+     *
+     * @throws ImportException
+     */
+    protected function checkColumns(array $row, string $configName): void
+    {
+        $missing = array_values(array_diff($this->getMappedColumns($configName), array_map('strval', array_keys($row))));
+        if ($missing) {
+            throw new ImportException(
+                'The file has no column "' . implode('", "', $missing) . '" (config "' . $configName . '").'
+            );
+        }
+    }
+
+    /**
+     * @param string[] $alreadySeen
+     * @return string[]
+     */
+    protected function getMappedColumns(string $configName, array &$alreadySeen = []): array
+    {
+        if (in_array($configName, $alreadySeen, true)) {
+            return [];
+        }
+        $alreadySeen[] = $configName;
+
+        $this->checkConfigExists($configName);
+        $config = $this->configurations[$configName];
+
+        $columns = [];
+        foreach ($config['mappings'] ?? [] as $keys) {
+            foreach ((array)$keys as $key) {
+                $columns[] = (string)$key;
+            }
+        }
+        foreach ($config['sub_mappings'] ?? [] as $subConfigName) {
+            $columns = array_merge($columns, $this->getMappedColumns($subConfigName, $alreadySeen));
+        }
+
+        return array_values(array_unique($columns));
     }
 
     /**
@@ -477,12 +523,12 @@ class ImportService
     public function getValue(mixed $keys, array $row): string
     {
         if (!is_array($keys)) {
-            return trim($row[$keys]);
+            return trim((string)($row[$keys] ?? ''));
         }
 
         $value = '';
         foreach ($keys as $key) {
-            $value .= trim($row[$key]);
+            $value .= trim((string)($row[$key] ?? ''));
         }
 
         return $value;

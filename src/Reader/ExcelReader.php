@@ -2,13 +2,13 @@
 
 namespace Lle\ImportBundle\Reader;
 
-use Lle\ImportBundle\Contracts\ReaderInterface;
 use Lle\ImportBundle\Exception\ReaderException;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use PhpOffice\PhpSpreadsheet\Reader\Exception as SpreadsheetReaderException;
 use PhpOffice\PhpSpreadsheet\Reader\IReadFilter;
+use PhpOffice\PhpSpreadsheet\Shared\Date;
 
-class ExcelReader implements ReaderInterface
+class ExcelReader extends AbstractReader
 {
     public function getSupportedMimeTypes(): array
     {
@@ -58,27 +58,51 @@ class ExcelReader implements ReaderInterface
                 break;
             }
 
+            $columns = $this->getColumns($header);
             $nbHeaders = count($header);
+            $dateColumns = array_intersect((array)($options['excel_date_columns'] ?? []), $columns);
+            $highestRow = $sheet->getHighestDataRow();
+
             foreach ($sheet->getRowIterator(2) as $key => $row) {
-                if ($key > $sheet->getHighestDataRow()) {
+                if ($key > $highestRow) {
                     break;
                 }
 
-                $data = [];
+                $cells = [];
                 foreach ($row->getCellIterator() as $cell) {
-                    $data[] = $cell->getValue();
+                    $cells[] = $cell->getValue();
 
-                    if (count($data) === $nbHeaders) {
+                    if (count($cells) === $nbHeaders) {
                         break;
                     }
                 }
 
-                yield array_combine($header, $data);
+                $data = $this->combine($columns, $cells);
+                foreach ($dateColumns as $name) {
+                    $data[$name] = $this->formatDate($data[$name]);
+                }
+
+                yield $data;
             }
         } finally {
             // The worksheets and their cells reference each other: without this, the memory is not freed.
             $spreadsheet->disconnectWorksheets();
         }
+    }
+
+    /**
+     * A date of a spreadsheet is a number of days since 1900, and the file is read as data only: the format of the
+     * cell, which says that it is a date, is not known. The columns of "excel_date_columns" are converted.
+     */
+    private function formatDate(mixed $value): mixed
+    {
+        if (!is_numeric($value)) {
+            return $value;
+        }
+
+        $date = Date::excelToDateTimeObject((float)$value);
+
+        return $date->format((float)$value === floor((float)$value) ? 'Y-m-d' : 'Y-m-d H:i:s');
     }
 
     private function createRowFilter(int $lastRow): IReadFilter

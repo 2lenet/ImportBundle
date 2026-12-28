@@ -85,8 +85,51 @@ class ExcelReaderTest extends TestCase
         iterator_to_array((new ExcelReader())->read($path), false);
     }
 
+    public function testDuplicateColumnNameIsRefused(): void
+    {
+        $path = $this->xlsx([['code', 'name', 'code'], ['A', 'Alpha', 'B']]);
+
+        $this->expectException(ReaderException::class);
+        $this->expectExceptionMessage('"code" is in the header more than once');
+
+        iterator_to_array((new ExcelReader())->read($path), false);
+    }
+
+    public function testColumnsWithoutNameAreLeftOut(): void
+    {
+        $path = $this->xlsx([['code', null, 'name'], ['A', 'x', 'Alpha']]);
+
+        $rows = iterator_to_array((new ExcelReader())->read($path), false);
+
+        $this->assertSame([['code' => 'A', 'name' => 'Alpha']], $rows);
+    }
+
     /**
-     * @param array<int, array<int, string>> $rows
+     * Audit Q2: a date is a number of days in the file, which is read as data only.
+     */
+    public function testDateColumnsAreConverted(): void
+    {
+        $path = $this->xlsx([['code', 'day', 'moment'], ['A', 45123, 45123.5]]);
+
+        $rows = iterator_to_array(
+            (new ExcelReader())->read($path, ['excel_date_columns' => ['day', 'moment']]),
+            false
+        );
+
+        $this->assertSame([['code' => 'A', 'day' => '2023-07-16', 'moment' => '2023-07-16 12:00:00']], $rows);
+    }
+
+    public function testNumbersAreLeftAloneWithoutDateColumns(): void
+    {
+        $path = $this->xlsx([['code', 'day'], ['A', 45123]]);
+
+        $rows = iterator_to_array((new ExcelReader())->read($path), false);
+
+        $this->assertEquals([['code' => 'A', 'day' => 45123]], $rows);
+    }
+
+    /**
+     * @param array<int, array<int, mixed>> $rows
      */
     private function xlsx(array $rows): string
     {

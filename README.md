@@ -40,12 +40,15 @@ lle_import:
             import_helper_service: App\Import\ProductHelper  # class of a service implementing ImportHelperInterface
             reader: ~                        # mime type of a reader, to force it instead of guessing from the content
             options:
-                encoding: 'convert.iconv.ISO-8859-1/UTF-8'   # csv: name of a PHP stream filter
+                separator: ';'                                # csv: one character (default ',')
+                encoding: 'convert.iconv.ISO-8859-1/UTF-8'    # csv: name of a PHP stream filter
                 excel_sheet_name: 'Products'                  # xls, xlsx: sheet to read (default: the first one)
+                excel_date_columns: ['Delivery date']         # xls, xlsx: columns whose number of days is a date
 ```
 
-The first row of the file is the header. Rows made only of empty cells are ignored. An invalid row (see `validate`),
-a file which is too big or has too many rows stop the import.
+The first row of the file is the header: the names of its columns are what `mappings` refers to. Columns without a name
+are ignored, two columns with the same name are refused. Rows made only of empty cells are ignored. A mapped column which
+is not in the file, an invalid row (see `validate`), a file which is too big or has too many rows stop the import.
 
 ### What an import does
 

@@ -367,6 +367,46 @@ class ImportServiceTest extends TestCase
         $service->import($this->csv("code,name\nA,Alpha\n"), self::CONFIG);
     }
 
+    public function testMissingColumnIsNamedInTheMessage(): void
+    {
+        $service = $this->buildService();
+
+        $this->expectException(ImportException::class);
+        $this->expectExceptionMessage('The file has no column "quantity"');
+
+        $service->import($this->csv("code,name\nA,Alpha\n"), self::CONFIG);
+    }
+
+    /**
+     * Audit Q4: the columns of the sub mappings are required too, from the first row.
+     */
+    public function testMissingColumnOfASubMappingIsRefused(): void
+    {
+        $service = $this->buildService(
+            [
+                'entity' => Invoice::class,
+                'mappings' => ['number' => 'number'],
+                'sub_mappings' => ['line' => 'line'],
+            ],
+            extraConfigs: ['line' => ['entity' => InvoiceLine::class, 'mappings' => ['label' => 'label']]],
+        );
+
+        $this->expectException(ImportException::class);
+        $this->expectExceptionMessage('The file has no column "label"');
+
+        $service->import($this->csv("number\nF1\n"), self::CONFIG);
+    }
+
+    public function testListOfColumnsMappedToOnePropertyIsChecked(): void
+    {
+        $service = $this->buildService(['mappings' => ['name' => ['first', 'last']]]);
+
+        $this->expectException(ImportException::class);
+        $this->expectExceptionMessage('The file has no column "last"');
+
+        $service->import($this->csv("first\nA\n"), self::CONFIG);
+    }
+
     /**
      * Audit S6: a row with an empty unique key must not be matched with (and overwrite) another record.
      */

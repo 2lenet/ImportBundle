@@ -128,6 +128,36 @@ lle_import:
 grep -rn "extends ImportService\|implements ReaderInterface" src/
 ```
 
+### 9. Check your files and your mappings
+
+The header of the file is now checked against the config:
+
+- **A mapped column which is not in the file stops the import** (before the first row is written, with the name of the
+  column), for the config and for its `sub_mappings`. Before, the property was left empty for all the rows, with a PHP
+  warning. Remove the mappings you do not use, or add the column to the file. The names are compared after the
+  header cells are trimmed.
+- **Two columns with the same name are refused.** Before, the second silently replaced the first.
+- A column **without a name** in the header (a trailing separator) is ignored.
+
+If your csv files use a separator other than `,` (the french Excel writes `;`), set it, it was never configurable
+before:
+
+```yaml
+lle_import:
+    configs:
+        my_config:
+            options:
+                separator: ';'
+```
+
+A csv field is no longer read with `\` as an escape character (RFC 4180 has none). A field like `"C:\temp\"` is now a
+normal field. If one of your files escapes a quote with a backslash (`\"`) instead of doubling it (`""`), it is no
+longer read as before: export it again, or fix it.
+
+```bash
+grep -rn "mappings" -A6 config/packages/lle_import.yaml
+```
+
 ## Behavior changes without action
 
 - **One transaction.** The `clear_entity` deletion, all the rows and the last flush are in one transaction: an import
@@ -144,6 +174,16 @@ grep -rn "extends ImportService\|implements ReaderInterface" src/
 - **Excel files are read as data.** A cell with a formula gives its last calculated value (or nothing if the file has
   none), not the text of the formula. Only xls and xlsx files are accepted: an html, xml, ods or csv content sent to
   `ExcelReader` is refused. The workbook is freed at the end of the reading.
+- **Csv files.** The UTF-8 BOM that Excel writes is skipped (it used to end up in the first column name, which was then
+  never found). Blank lines are ignored, instead of stopping the import with a `ValueError`. A row shorter than the
+  header is completed with empty values, a longer one is accepted if the extra cells are empty and refused (`ReaderException`)
+  otherwise. An empty file gives 0 rows. An `encoding` that PHP cannot use as a stream filter (unknown filter, unknown
+  charset) is now an error; before, the file was read without conversion. `fgetcsv()` is called with all its arguments,
+  which removes the deprecation notice of PHP 8.4.
+- **Rows are numbered from the first data row**, among the rows which were read: the blank lines of a csv file are not
+  counted.
+- **Values of the file are never `null`:** a missing or empty cell gives an empty string, and the cells are converted to
+  strings before they are trimmed (no more PHP 8.1 deprecation on `trim(null)`).
 - **The command prints errors, not stack traces.** A refused import writes the message and exits with status 1.
 - **Imports are logged** through `psr/log` (config, file name, counts, duration, failure), without the content of the
   file, when a logger is available.
@@ -156,6 +196,8 @@ grep -rn "extends ImportService\|implements ReaderInterface" src/
 | `lle_import.allowed_dir` | none | The file must be inside this directory (real path). |
 | `lle_import.max_file_size`, `configs.*.max_file_size` | 50 MiB | Largest file accepted, in bytes. `0`: no limit. |
 | `lle_import.max_rows`, `configs.*.max_rows` | 100 000 | Largest number of data rows. `0`: no limit. |
+| `configs.*.options.separator` | `,` | Separator of a csv file: one character. |
+| `configs.*.options.excel_date_columns` | none | Names of the columns of an Excel file which hold dates: the number of days of the file is converted to `Y-m-d` (or `Y-m-d H:i:s` if it has a time). Without it, a date is a number, as before. |
 | `configs.*.validate` | `true` | Validates the entities with `symfony/validator`, if installed. |
 | `configs.*.clear_after_flush` | `false` | Calls `EntityManager::clear()` after each batch of 1000 rows. |
 
