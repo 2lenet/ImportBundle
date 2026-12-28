@@ -12,6 +12,7 @@
     ],
     "require": {
         "ext-fileinfo": "*",
+        "ext-iconv": "*",
         "php": "^8.4",
         "doctrine/orm": "^2.6,>=2.6.3 || ^3.0",
         "phpoffice/phpspreadsheet": "^1.30.7 || ^5.10",

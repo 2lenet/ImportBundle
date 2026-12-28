@@ -22,7 +22,6 @@ use Lle\ImportBundle\Tests\Fixtures\Item;
 use Psr\Log\LoggerInterface;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
-use Symfony\Component\DependencyInjection\Container;
 use Symfony\Component\DependencyInjection\ParameterBag\ParameterBag;
 use Symfony\Component\PropertyAccess\PropertyAccess;
 use Symfony\Component\Validator\ConstraintViolation;
@@ -640,7 +639,6 @@ class ImportServiceTest extends TestCase
                 + ($allowedDir !== null ? ['lle_import.allowed_dir' => $allowedDir] : [])
                 + $parameters,
             ),
-            new Container(),
             $this->em,
             new Reader([new CsvReader(), new ExcelReader()]),
             new Helper($helper ? [$helper] : []),

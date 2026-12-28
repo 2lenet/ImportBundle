@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace Lle\ImportBundle\Helper;
 
 use Lle\ImportBundle\Contracts\ImportHelperInterface;
@@ -17,10 +19,13 @@ class Helper
      */
     public function getHelper(string $class): ImportHelperInterface
     {
-        /** @var ImportHelperInterface $helper */
-        foreach ($this->helpers as $helper) {
-            if (get_class($helper) === $class) {
-                return $helper;
+        // The exact class first, then a subclass (a lazy proxy of a helper is a subclass of it).
+        foreach ([true, false] as $exact) {
+            /** @var ImportHelperInterface $helper */
+            foreach ($this->helpers as $helper) {
+                if ($exact ? $helper::class === $class : $helper instanceof $class) {
+                    return $helper;
+                }
             }
         }
 

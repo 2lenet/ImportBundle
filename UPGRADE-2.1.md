@@ -121,8 +121,9 @@ lle_import:
   (an integer). Ignore it, or use it to stop reading early. The import itself refuses the rows beyond it.
 - `ExcelReader` throws a `ReaderException` (not a PhpSpreadsheet exception) when the file is not a readable xls or xlsx.
 - The constructor of `ImportService` has two more optional arguments, `?ValidatorInterface $validator = null` and
-  `?LoggerInterface $logger = null`. A class which extends it and calls `parent::__construct()` still works; a service
-  definition with positional arguments can add `'@?validator'` and `'@?logger'`.
+  `?LoggerInterface $logger = null`, and **no longer takes the container** (the second argument, which was never used).
+  A class which extends it must drop that argument in its `parent::__construct()` call; a service definition with
+  positional arguments must remove `'@service_container'` and can add `'@?validator'` and `'@?logger'`.
 
 ```bash
 grep -rn "extends ImportService\|implements ReaderInterface" src/
@@ -184,6 +185,16 @@ grep -rn "mappings" -A6 config/packages/lle_import.yaml
   counted.
 - **Values of the file are never `null`:** a missing or empty cell gives an empty string, and the cells are converted to
   strings before they are trimmed (no more PHP 8.1 deprecation on `trim(null)`).
+- **"0" is a value.** A cell containing `0` is now written to the property (before, it was ignored as if it were empty,
+  as PHP considers `"0"` false): a quantity of 0 no longer keeps the old value of an existing record. An empty cell still
+  leaves the property as it is.
+- **`getHelper()` also finds a subclass.** `Helper::getHelper($class)` returns the helper of exactly that class if there
+  is one, else a helper which extends it (a lazy proxy, for example).
+- **A `sub_mappings` loop is refused** when the configuration is compiled (a config which is its own sub mapping, directly
+  or through others, would be created without end).
+- **The files of the bundle use `declare(strict_types=1)`.** A helper or a reader is not concerned, but the types of the
+  public methods of the bundle are now strictly checked when they are called from the bundle.
+- **`ext-iconv` is required** in `composer.json`: the `encoding` option of the csv reader relies on it.
 - **The command prints errors, not stack traces.** A refused import writes the message and exits with status 1.
 - **Imports are logged** through `psr/log` (config, file name, counts, duration, failure), without the content of the
   file, when a logger is available.

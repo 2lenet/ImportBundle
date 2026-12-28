@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace Lle\ImportBundle\Service;
 
 use Doctrine\ORM\EntityManagerInterface;
@@ -10,7 +12,6 @@ use Lle\ImportBundle\Exception\ReaderException;
 use Lle\ImportBundle\Helper\Helper;
 use Lle\ImportBundle\Reader\Reader;
 use Psr\Log\LoggerInterface;
-use Symfony\Component\DependencyInjection\ContainerInterface;
 use Symfony\Component\DependencyInjection\ParameterBag\ParameterBagInterface;
 use Symfony\Component\PropertyAccess\PropertyAccessorInterface;
 use Symfony\Component\Validator\Validator\ValidatorInterface;
@@ -47,7 +48,6 @@ class ImportService
 
     public function __construct(
         protected ParameterBagInterface $parameterBag,
-        protected ContainerInterface $container,
         protected EntityManagerInterface $em,
         protected Reader $reader,
         protected Helper $helper,
@@ -200,99 +200,127 @@ class ImportService
         $this->checkConfigMappingsExists($this->configurations[$configName]);
 
         $config = $this->configurations[$configName];
-        /** @var class-string $entityClassName */
-        $entityClassName = $config['entity'];
-        $uniqueKey = null;
-        if (array_key_exists('unique_key', $config) && $config['unique_key']) {
-            $uniqueKey = $config['unique_key'];
-        }
-
-        $importHelper = $this->getImportHelperService($config);
         $mappings = $config['mappings'];
 
-        $repository = $this->em->getRepository($entityClassName);
-
-        $encoding = null;
-        if (array_key_exists('encoding', $config) && $config['encoding']) {
-            $options['encoding'] = $config['encoding'];
-        }
-
-        $subMappings = [];
-        if (array_key_exists('sub_mappings', $config) && $config['sub_mappings']) {
-            $subMappings = $config['sub_mappings'];
-        }
-
-
-        $hasValue = false;
-        foreach ($mappings as $entityPropertyKey => $filePropertyKey) {
-            if ($this->getValue($filePropertyKey, $row) !== '') {
-                $hasValue = true;
-            }
-        }
-
-        if (!$hasValue) {
+        if (!$this->hasValue($mappings, $row)) {
             return;
         }
 
+        $uniqueKey = !empty($config['unique_key']) ? (string)$config['unique_key'] : null;
         $uniqueKeyValue = '';
-        if ($uniqueKey) {
-            if (!array_key_exists($uniqueKey, $mappings)) {
-                throw new ImportException('Config "' . $configName . '": "unique_key" must be one of the "mappings".');
-            }
-
-            // A row without a key cannot be told from another one: it would overwrite the first record
-            // which has an empty key, and all the rows without key would end up on that same record.
-            $uniqueKeyValue = $this->getValue($mappings[$uniqueKey], $row);
+        if ($uniqueKey !== null) {
+            $uniqueKeyValue = $this->getUniqueKeyValue($uniqueKey, $mappings, $row, $configName);
             if ($uniqueKeyValue === '') {
-                $this->skipRow($configName, 'the unique key "' . $uniqueKey . '" is empty');
-
                 return;
             }
         }
 
+        $entity = $this->findOrCreateEntity($config, $uniqueKey, $uniqueKeyValue, $configName);
+        if (!$entity) {
+            return;
+        }
+
+        if ($subPropertyKey !== null) {
+            $this->propertyAccessor->setValue($previousEntity, $subPropertyKey, $entity);
+        }
+
+        $this->hydrate($entity, $mappings, $row);
+        $this->em->persist($entity);
+
+        if ($uniqueKey !== null) {
+            $this->pendingEntities[$configName][$uniqueKeyValue] = $entity;
+        }
+
+        $this->getImportHelperService($config)?->completeData($entity, $row, $additionnalData);
+
+        if ($subPropertyKey === null) {
+            $this->nbLinesImported++;
+        }
+
+        foreach ($config['sub_mappings'] ?? [] as $subProperty => $subConfigName) {
+            $this->create($row, $subConfigName, (string)$subProperty, $entity, $additionnalData);
+        }
+
+        $this->validateEntity($entity, $configName, $config);
+    }
+
+    /**
+     * A row with no value in any of the mapped columns is an empty line of the file.
+     *
+     * @param array<string, string|string[]> $mappings
+     */
+    protected function hasValue(array $mappings, array $row): bool
+    {
+        foreach ($mappings as $columns) {
+            if ($this->getValue($columns, $row) !== '') {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * A row without a key cannot be told from another one: it would overwrite the first record which has an empty
+     * key, and all the rows without key would end up on that same record. It is skipped (empty string returned).
+     *
+     * @param array<string, string|string[]> $mappings
+     * @throws ImportException
+     */
+    protected function getUniqueKeyValue(string $uniqueKey, array $mappings, array $row, string $configName): string
+    {
+        if (!array_key_exists($uniqueKey, $mappings)) {
+            throw new ImportException('Config "' . $configName . '": "unique_key" must be one of the "mappings".');
+        }
+
+        $value = $this->getValue($mappings[$uniqueKey], $row);
+        if ($value === '') {
+            $this->skipRow($configName, 'the unique key "' . $uniqueKey . '" is empty');
+        }
+
+        return $value;
+    }
+
+    /**
+     * The entity of the row: the one of the same batch, else the one of the database, else a new one.
+     * With "only_update", a row which has no existing entity is skipped (null returned).
+     */
+    protected function findOrCreateEntity(array $config, ?string $uniqueKey, string $uniqueKeyValue, string $configName): ?object
+    {
+        /** @var class-string $entityClassName */
+        $entityClassName = $config['entity'];
 
         $entity = null;
-        if ($uniqueKey) {
+        if ($uniqueKey !== null) {
             $entity = $this->pendingEntities[$configName][$uniqueKeyValue]
-                ?? $repository->findOneBy([$uniqueKey => $uniqueKeyValue]);
-        }
-
-        if (!$entity && (!array_key_exists('only_update', $config) || !$config['only_update'])) {
-            $entity = new $entityClassName();
-        }
-
-        if (!$entity) {
-            $this->skipRow($configName, 'no existing record to update (only_update)');
+                ?? $this->em->getRepository($entityClassName)->findOneBy([$uniqueKey => $uniqueKeyValue]);
         }
 
         if ($entity) {
-            if ($subPropertyKey) {
-                $this->propertyAccessor->setValue($previousEntity, $subPropertyKey, $entity);
+            return $entity;
+        }
+
+        if (!empty($config['only_update'])) {
+            $this->skipRow($configName, 'no existing record to update (only_update)');
+
+            return null;
+        }
+
+        return new $entityClassName();
+    }
+
+    /**
+     * An empty cell leaves the property as it is. "0" is a value.
+     *
+     * @param array<string, string|string[]> $mappings
+     */
+    protected function hydrate(object $entity, array $mappings, array $row): void
+    {
+        foreach ($mappings as $property => $columns) {
+            $value = $this->getValue($columns, $row);
+            if ($value !== '') {
+                $this->propertyAccessor->setValue($entity, $property, $value);
             }
-
-            foreach ($mappings as $entityPropertyKey => $filePropertyKey) {
-                if ($value = $this->getValue($filePropertyKey, $row)) {
-                    $this->propertyAccessor->setValue($entity, $entityPropertyKey, $value);
-                }
-            }
-
-            $this->em->persist($entity);
-
-            if ($uniqueKey) {
-                $this->pendingEntities[$configName][$uniqueKeyValue] = $entity;
-            }
-
-            $importHelper?->completeData($entity, $row, $additionnalData);
-
-            if (!$subPropertyKey) {
-                $this->nbLinesImported++;
-            }
-
-            foreach ($subMappings as $subPropertyKey => $subConfigName) {
-                $this->create($row, $subConfigName, $subPropertyKey, $entity, $additionnalData);
-            }
-
-            $this->validateEntity($entity, $configName, $config);
         }
     }
 

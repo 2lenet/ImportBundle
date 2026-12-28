@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace Lle\ImportBundle\Reader;
 
 use Lle\ImportBundle\Contracts\ReaderInterface;

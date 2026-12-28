@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace Lle\ImportBundle\DependencyInjection;
 
 use Symfony\Component\Config\Definition\Builder\TreeBuilder;
@@ -27,6 +29,14 @@ class Configuration implements ConfigurationInterface
                         ->then(static function (array $configs): array {
                             throw new InvalidConfigurationException(
                                 'Config "' . self::findUnknownSubConfig($configs) . '" in "sub_mappings" is not defined.'
+                            );
+                        })
+                    ->end()
+                    ->validate()
+                        ->ifTrue(static fn (array $configs): bool => self::findCycle($configs) !== null)
+                        ->then(static function (array $configs): array {
+                            throw new InvalidConfigurationException(
+                                'The "sub_mappings" of config "' . self::findCycle($configs) . '" refer to the config itself.'
                             );
                         })
                     ->end()
@@ -125,5 +135,39 @@ class Configuration implements ConfigurationInterface
         }
 
         return null;
+    }
+
+    /**
+     * A config which is its own sub mapping, directly or through others, would be created without end.
+     *
+     * @param array<string, array<string, mixed>> $configs
+     */
+    private static function findCycle(array $configs): ?string
+    {
+        foreach (array_keys($configs) as $name) {
+            if (self::reaches((string)$name, (string)$name, $configs, [])) {
+                return (string)$name;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @param array<string, array<string, mixed>> $configs
+     * @param string[] $visited
+     */
+    private static function reaches(string $from, string $target, array $configs, array $visited): bool
+    {
+        foreach ((array)($configs[$from]['sub_mappings'] ?? []) as $subConfigName) {
+            if (!is_string($subConfigName) || in_array($subConfigName, $visited, true)) {
+                continue;
+            }
+            if ($subConfigName === $target || self::reaches($subConfigName, $target, $configs, [...$visited, $subConfigName])) {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

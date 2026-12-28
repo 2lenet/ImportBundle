@@ -40,6 +40,17 @@ class ConfigurationTest extends TestCase
         $this->process(['item' => ['entity' => Item::class, 'unique_key' => 'reference', 'mappings' => ['code' => 'Code']]]);
     }
 
+    public function testSubMappingsMustNotLoop(): void
+    {
+        $this->expectException(InvalidConfigurationException::class);
+        $this->expectExceptionMessage('refer to the config itself');
+
+        $this->process([
+            'a' => ['entity' => Item::class, 'mappings' => ['code' => 'A'], 'sub_mappings' => ['child' => 'b']],
+            'b' => ['entity' => Item::class, 'mappings' => ['code' => 'B'], 'sub_mappings' => ['child' => 'a']],
+        ]);
+    }
+
     public function testEntityClassMustExist(): void
     {
         $this->expectException(InvalidConfigurationException::class);
